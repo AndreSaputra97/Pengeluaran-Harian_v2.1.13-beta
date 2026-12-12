@@ -1,0 +1,5 @@
+--onefile
+--windowed
+--add-binary "dll/libzbar-64.dll;dll"
+--add-binary "dll/libiconv.dll;dll"
+main.py

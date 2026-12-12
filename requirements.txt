@@ -1,0 +1,4 @@
+openpyxl
+opencv-python
+pyzbar
+customtkinter

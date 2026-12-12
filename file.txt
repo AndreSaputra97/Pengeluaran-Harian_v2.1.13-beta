@@ -1,0 +1,1020 @@
+ini adalah kode dari 5 file yang saya gabung menjadi satu text dan dipisahkan oleh ">>>",
+coba tolong rapikan masing masing kode di bawah ini, hilangkan kode yang tidak perlu/tidak
+terpakai tanpa merubah fungsi dan desain ui, dan pisahkan code yang bertujuan untuk style
+ke dalam file style.py, dan tetap bisa terhubung ke setiap file lainnya
+
+
+>>>
+config.py
+
+from pathlib import Path
+
+APP_DIR = Path.home() / "Documents" / "Aplikasi Keuangan"
+APP_DIR.mkdir(exist_ok=True)
+
+DB_PATH = APP_DIR / "pengeluaran.db"
+EXCEL_PATH = APP_DIR / "pengeluaran.xlsx"
+
+>>>
+database.py
+
+import sqlite3
+from datetime import datetime
+from config import DB_PATH
+
+sqlite3.connect(DB_PATH)
+
+
+# database.py
+import sqlite3
+from datetime import datetime
+from pathlib import Path
+
+APP_DIR = Path.home() / "Documents" / "Aplikasi Keuangan"
+APP_DIR.mkdir(exist_ok=True)
+
+DB_PATH = APP_DIR / "pengeluaran.db"
+
+conn = sqlite3.connect(DB_PATH)
+cursor = conn.cursor()
+
+cursor = conn.cursor()
+
+def init_db():
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS products (
+        code TEXT PRIMARY KEY,
+        name TEXT,
+        price INTEGER
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        date TEXT,
+        code TEXT,
+        name TEXT,
+        price INTEGER
+    )
+    """)
+
+    cursor.execute("""
+    CREATE TABLE IF NOT EXISTS settings (
+        key TEXT PRIMARY KEY,
+        value TEXT
+    )
+    """)
+    # Masukkan nilai default kamera (index 0) jika belum ada
+    cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('last_camera', '0')")
+
+    conn.commit()
+
+def get_last_camera():
+    # Menggunakan koneksi yang sudah ada atau buka baru dengan DB_PATH
+    temp_conn = sqlite3.connect(DB_PATH)
+    temp_cursor = temp_conn.cursor()
+    temp_cursor.execute("SELECT value FROM settings WHERE key = 'last_camera'")
+    result = temp_cursor.fetchone()
+    temp_conn.close()
+    return int(result[0]) if result else 0
+
+def update_last_camera(index):
+    temp_conn = sqlite3.connect(DB_PATH)
+    temp_cursor = temp_conn.cursor()
+    temp_cursor.execute("UPDATE settings SET value = ? WHERE key = 'last_camera'", (str(index),))
+    temp_conn.commit()
+    temp_conn.close()
+
+def add_or_update_product(code, name, price):
+    cursor.execute("""
+    INSERT OR REPLACE INTO products (code, name, price)
+    VALUES (?, ?, ?)
+    """, (code, name, price))
+    conn.commit()
+
+def get_product(code):
+    cursor.execute("SELECT * FROM products WHERE code=?", (code,))
+    return cursor.fetchone()
+
+def add_history(code, name, price):
+    date = datetime.now().strftime("%d-%m-%Y")
+    cursor.execute("""
+    INSERT INTO history (date, code, name, price)
+    VALUES (?, ?, ?, ?)
+    """, (date, code, name, price))
+    conn.commit()
+
+def get_history():
+    cursor.execute("SELECT * FROM history ORDER BY id ASC")
+    return cursor.fetchall()
+
+def get_products():
+    cursor.execute("SELECT * FROM products")
+    return cursor.fetchall()
+
+def delete_product(code):
+    cursor.execute("DELETE FROM products WHERE code=?", (code,))
+    conn.commit()
+
+def update_product(code, name, price):
+    cursor.execute("""
+    UPDATE products SET name=?, price=? WHERE code=?
+    """, (name, price, code))
+    conn.commit()
+
+def get_history_grouped():
+    cursor.execute("""
+    SELECT date, code, name, price
+    FROM history
+    ORDER BY substr(date,7,4), substr(date,4,2), substr(date,1,2)
+    """)
+    return cursor.fetchall()
+
+def reset_history():
+    cursor.execute("DELETE FROM history")
+    conn.commit()
+
+
+>>>
+main.py
+
+import os
+import shutil
+import tkinter as tk
+from tkinter import messagebox, filedialog
+from database import *
+from scanner import scan_barcode
+from mirror_excel import sync_products, sync_history
+from config import DB_PATH, EXCEL_PATH
+import cv2
+
+EXCEL_PATH = APP_DIR / "pengeluaran.xlsx"
+
+init_db()
+
+try:
+    sync_products(get_products())
+    sync_history(get_history_grouped())
+except Exception as e:
+    print("Auto sync gagal:", e)
+
+app = tk.Tk()
+app.title("Pengeluaran Harian_v1.0.08-beta")
+app.geometry("540x400")
+
+def sync_all():
+    sync_products(get_products())
+    sync_history(get_history_grouped())
+
+def clear():
+    for widget in app.winfo_children():
+        widget.destroy()
+
+def center_popup(popup, parent=app):
+    popup.update_idletasks()
+
+    parent_x = parent.winfo_x()
+    parent_y = parent.winfo_y()
+    parent_width = parent.winfo_width()
+    parent_height = parent.winfo_height()
+
+    popup_width = popup.winfo_width()
+    popup_height = popup.winfo_height()
+
+    x = parent_x + (parent_width // 2) - (popup_width // 2)
+    y = parent_y + (parent_height // 2) - (popup_height // 2)
+
+    popup.geometry(f"+{x}+{y}")
+
+
+# ================= DOWNLOAD EXCEL =================
+def download_excel():
+    if not EXCEL_PATH.exists():
+        messagebox.showerror(
+            "Error",
+            "File Excel belum tersedia.\nSilakan input data terlebih dahulu."
+        )
+        return
+
+    popup = tk.Toplevel(app)
+    popup.title("Download Data")
+    popup.geometry("350x180")
+    center_popup(popup)
+
+    tk.Label(
+        popup,
+        text="Download File Excel",
+        font=("Arial", 14, "bold")
+    ).pack(pady=10)
+
+    tk.Label(
+        popup,
+        text="Pilih lokasi penyimpanan file Excel",
+        wraplength=300,
+        justify="center"
+    ).pack(pady=5)
+
+    def save_to_location():
+        path = filedialog.asksaveasfilename(
+            defaultextension=".xlsx",
+            filetypes=[("Excel File", "*.xlsx")],
+            initialfile="pengeluaran.xlsx"
+        )
+        if path:
+            try:
+                shutil.copy(EXCEL_PATH, path)
+                messagebox.showinfo(
+                    "Berhasil",
+                    f"File berhasil disimpan di:\n{path}"
+                )
+                popup.destroy()
+            except Exception as e:
+                messagebox.showerror("Error", str(e))
+
+    tk.Button(
+        popup,
+        text="Download",
+        width=15,
+        command=save_to_location
+    ).pack(pady=15)
+
+    tk.Button(
+        popup,
+        text="Batal",
+        width=15,
+        command=popup.destroy
+    ).pack()
+
+
+# ================= MAIN MENU =================
+def main_menu():
+    clear()
+    tk.Label(app, text="Pengeluaran Harian", font=("Arial", 18, "bold")).pack(pady=20)
+
+    frame = tk.Frame(app)
+    frame.pack()
+
+    tk.Button(frame, text="Input", width=15, command=input_menu).grid(row=0, column=0, padx=5)
+    tk.Button(frame, text="History", width=15, command=history_menu).grid(row=0, column=1, padx=5)
+    tk.Button(frame, text="Update Data", width=15, command=update_menu).grid(row=1, column=0, padx=5, pady=5)
+    tk.Button(frame, text="Download Data", width=15, command=download_excel).grid(row=1, column=1, padx=5, pady=5)
+    tk.Button(app, text="Exit", width=15, command=app.quit).pack(pady=10)
+
+# ================= INPUT MENU =================
+def input_menu():
+    clear()
+    tk.Label(app, text="Input Data", font=("Arial", 16)).pack(pady=10)
+
+    frame = tk.Frame(app)
+    frame.pack()
+
+    tk.Button(frame, text="Scan", width=15, command=scan_menu).grid(row=0, column=0, padx=5)
+    tk.Button(frame, text="Type", width=15, command=type_menu).grid(row=0, column=1, padx=5)
+    tk.Button(app, text="Back to Main Menu", command=main_menu).pack(pady=10)
+
+# ================= SCAN =================
+def scan_menu():
+    code = scan_barcode()
+    if not code:
+        return
+
+    product = get_product(code)
+
+    popup = tk.Toplevel(app)
+    popup.geometry("320x260")
+    center_popup(popup)
+
+    # ================= TITLE =================
+    popup.title("Add Product" if not product else "Product Detail")
+
+    tk.Label(
+        popup,
+        text="Add Product" if not product else "Product Detail",
+        font=("Arial", 14, "bold")
+    ).pack(pady=10)
+
+    # ================= CODE =================
+    tk.Label(
+        popup,
+        text=f"Kode Produk : {code}",
+        font=("Arial", 10, "bold")
+    ).pack(pady=5)
+
+    # ================= NAME =================
+    tk.Label(popup, text="Nama Produk").pack()
+    name_var = tk.Entry(popup)
+    name_var.pack()
+
+    # ================= PRICE =================
+    tk.Label(popup, text="Harga Produk").pack()
+    price_var = tk.Entry(popup)
+    price_var.pack()
+
+    if product:
+        name_var.insert(0, product[1])
+        price_var.insert(0, product[2])
+
+    # ================= SAVE =================
+    def save():
+        if not name_var.get() or not price_var.get():
+            messagebox.showwarning("Warning", "Nama dan harga wajib diisi")
+            return
+
+        add_or_update_product(code, name_var.get(), int(price_var.get()))
+        add_history(code, name_var.get(), int(price_var.get()))
+
+        # 🔥 MIRROR KE EXCEL
+        sync_all()
+        popup.destroy()
+
+
+    # ================= NAVIGATION =================
+    nav = tk.Frame(popup)
+    nav.pack(pady=15)
+
+    tk.Button(nav, text="Simpan", width=10, command=save)\
+        .grid(row=0, column=0, padx=10)
+
+    tk.Button(nav, text="Batal", width=10, command=popup.destroy)\
+        .grid(row=0, column=1, padx=10)
+
+
+# ================= TYPE =================
+def type_menu():
+    popup = tk.Toplevel(app)
+    popup.title("Add Product")
+    popup.geometry("230x230")
+    center_popup(popup)
+
+    tk.Label(
+        popup,
+        text="Add Product",
+        font=("Arial", 14, "bold")
+    ).pack(pady=10)
+
+    tk.Label(popup, text="Kode Produk").pack()
+    code_entry = tk.Entry(popup)
+    code_entry.pack()
+
+    tk.Label(popup, text="Nama Produk").pack()
+    name_entry = tk.Entry(popup)
+    name_entry.pack()
+
+    tk.Label(popup, text="Harga Produk").pack()
+    price_entry = tk.Entry(popup)
+    price_entry.pack()
+
+    # ================= AUTO FILL =================
+    def autofill(event=None):
+        code = code_entry.get().strip()
+        if not code:
+            return
+
+        product = get_product(code)
+        if product:
+            name_entry.delete(0, tk.END)
+            name_entry.insert(0, product[1])
+
+            price_entry.delete(0, tk.END)
+            price_entry.insert(0, product[2])
+
+    # Trigger saat pindah fokus dari kode
+    name_entry.bind("<FocusIn>", autofill)
+    price_entry.bind("<FocusIn>", autofill)
+
+    # ================= SAVE =================
+    def save():
+        if not code_entry.get() or not name_entry.get() or not price_entry.get():
+            messagebox.showwarning("Warning", "Semua field wajib diisi")
+            return
+
+        add_or_update_product(
+            code_entry.get(),
+            name_entry.get(),
+            int(price_entry.get())
+        )
+        add_history(
+            code_entry.get(),
+            name_entry.get(),
+            int(price_entry.get())
+        )
+        sync_all()
+        popup.destroy()
+
+    # ================= NAVIGATION =================
+    nav = tk.Frame(popup)
+    nav.pack(pady=15)
+
+    tk.Button(nav, text="Simpan", width=10, command=save)\
+        .grid(row=0, column=0, padx=10)
+
+    tk.Button(nav, text="Batal", width=10, command=popup.destroy)\
+        .grid(row=0, column=1, padx=10)
+
+
+
+# ================= HISTORY =================
+def history_menu():
+    clear()
+    tk.Label(app, text="History Pengeluaran", font=("Arial", 16, "bold")).pack(pady=10)
+
+    history = get_history_grouped()
+
+    # ================= CONTENT FRAME (SCROLL AREA) =================
+    content_frame = tk.Frame(app)
+    content_frame.pack(fill="both", expand=True)
+
+    canvas = tk.Canvas(content_frame)
+    scrollbar = tk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+    scrollable_frame = tk.Frame(canvas)
+
+    scrollable_frame.bind(
+        "<Configure>",
+        lambda e: canvas.configure(
+            scrollregion=canvas.bbox("all")
+        )
+    )
+
+    canvas.create_window((0, 0), window=scrollable_frame, anchor="nw")
+    canvas.configure(yscrollcommand=scrollbar.set)
+
+    canvas.pack(side="left", fill="both", expand=True)
+    scrollbar.pack(side="right", fill="y")
+
+    container = scrollable_frame
+
+
+    if history:
+        current_month = ""
+        total_month = 0
+
+        for data in history:
+            date, code, name, price = data
+            month_year = date[3:]  # MM-YYYY
+
+            if month_year != current_month:
+                if current_month != "":
+                    tk.Label(
+                        container,
+                        text=f"TOTAL BULAN {current_month} : Rp {total_month}",
+                        font=("Arial", 10, "bold"),
+                        fg="blue"
+                    ).pack(anchor="e", pady=(0, 10))
+
+                current_month = month_year
+                total_month = 0
+
+                tk.Label(
+                    container,
+                    text=f"Bulan {month_year}",
+                    font=("Arial", 12, "bold")
+                ).pack(anchor="w", pady=(10, 5))
+
+                header = tk.Frame(container)
+                header.pack(anchor="w")
+                tk.Label(header, text="Tanggal", width=12, anchor="w").grid(row=0, column=0)
+                tk.Label(header, text="Kode", width=12, anchor="w").grid(row=0, column=1)
+                tk.Label(header, text="Nama Produk", width=20, anchor="w").grid(row=0, column=2)
+                tk.Label(header, text="Harga", width=10, anchor="e").grid(row=0, column=3)
+
+            row = tk.Frame(container)
+            row.pack(anchor="w")
+
+            tk.Label(row, text=date, width=12, anchor="w").grid(row=0, column=0)
+            tk.Label(row, text=code, width=12, anchor="w").grid(row=0, column=1)
+            tk.Label(row, text=name, width=20, anchor="w").grid(row=0, column=2)
+            tk.Label(row, text=f"Rp {price}", width=10, anchor="e").grid(row=0, column=3)
+
+            total_month += price
+
+        tk.Label(
+            container,
+            text=f"TOTAL BULAN {current_month} : Rp {total_month}",
+            font=("Arial", 10, "bold"),
+            fg="blue"
+        ).pack(anchor="e", pady=(0, 10))
+
+    else:
+        tk.Label(container, text="Belum ada data history").pack(pady=20)
+
+    # ================= RESET HISTORY =================
+    def reset_history_ui():
+        popup = tk.Toplevel(app)
+        popup.title("Konfirmasi Reset")
+        popup.geometry("400x150")
+
+        tk.Label(
+            popup,
+            text="Apakah anda yakin ingin mereset history?\nMereset history akan menghapus semua data history.",
+            wraplength=350,
+            justify="center"
+        ).pack(pady=20)
+
+        btn = tk.Frame(popup)
+        btn.pack()
+
+        def confirm():
+            reset_history()
+            # 🔥 KOSONGKAN EXCEL HISTORY
+            sync_all()
+            popup.destroy()
+            history_menu()
+
+        tk.Button(btn, text="Ya", width=10, command=confirm)\
+            .grid(row=0, column=0, padx=10)
+
+        tk.Button(btn, text="Batal", width=10, command=popup.destroy)\
+            .grid(row=0, column=1, padx=10)
+
+    # ================= NAVIGATION =================
+    nav = tk.Frame(app)
+    nav.pack(pady=10)
+
+    tk.Button(nav, text="Reset History", width=15, command=reset_history_ui)\
+        .grid(row=0, column=0, padx=5)
+
+    tk.Button(nav, text="Back", width=15, command=main_menu)\
+        .grid(row=0, column=1, padx=5)
+
+
+
+# ================= UPDATE DATA =================
+def update_menu():
+    clear()
+    tk.Label(app, text="Update Data Produk", font=("Arial", 16, "bold")).pack(pady=10)
+
+    frame = tk.Frame(app)
+    frame.pack(pady=10)
+
+    scrollbar = tk.Scrollbar(frame)
+    scrollbar.pack(side="right", fill="y")
+
+    listbox = tk.Listbox(frame, width=50, yscrollcommand=scrollbar.set)
+    listbox.pack(side="left")
+
+    scrollbar.config(command=listbox.yview)
+
+
+    products = get_products()
+    for p in products:
+        listbox.insert(tk.END, f"{p[0]} | {p[1]} | Rp{p[2]}")
+
+    # ================= ADD PRODUCT =================
+    def add_product():
+        popup = tk.Toplevel(app)
+        popup.title("Add Product")
+        popup.geometry("230x230")
+        center_popup(popup)
+
+        tk.Label(
+        popup,
+        text="Add Product",
+        font=("Arial", 14, "bold")
+        ).pack(pady=10)
+
+        tk.Label(popup, text="Kode Produk").pack()
+        code = tk.Entry(popup)
+        code.pack()
+
+        tk.Label(popup, text="Nama Produk").pack()
+        name = tk.Entry(popup)
+        name.pack()
+
+        tk.Label(popup, text="Harga Produk").pack()
+        price = tk.Entry(popup)
+        price.pack()
+
+        def save():
+            if get_product(code.get()):
+                messagebox.showerror("Error", "Kode produk sudah ada")
+                return
+            add_or_update_product(code.get(), name.get(), int(price.get()))
+            sync_all()
+            popup.destroy()
+            update_menu()
+
+        btn = tk.Frame(popup)
+        btn.pack(pady=5)
+        tk.Button(btn, text="Simpan", command=save).grid(row=0, column=0, padx=5)
+        tk.Button(btn, text="Batal", command=popup.destroy).grid(row=0, column=1, padx=5)
+
+    # ================= EDIT PRODUCT =================
+    def edit_product():
+        if not listbox.curselection():
+            messagebox.showwarning("Warning", "Pilih produk terlebih dahulu")
+            return
+
+        index = listbox.curselection()[0]
+        product = products[index]
+
+        popup = tk.Toplevel(app)
+        popup.title("Edit Product")
+        popup.geometry("300x250")
+        popup.transient(app)
+        popup.grab_set()
+        center_popup(popup)
+
+        tk.Label(
+            popup,
+            text="Edit Produk",
+            font=("Arial", 14, "bold")
+        ).pack(pady=10)
+
+        tk.Label(
+            popup,
+            text=f"Kode Produk: {product[0]}",
+            font=("Arial", 10, "bold")
+        ).pack(pady=5)
+
+        form = tk.Frame(popup)
+        form.pack(pady=5)
+
+        tk.Label(form, text="Nama Produk", anchor="w").grid(row=0, column=0, sticky="w")
+        name = tk.Entry(form, width=30)
+        name.insert(0, product[1])
+        name.grid(row=1, column=0, pady=(0, 8))
+
+        tk.Label(form, text="Harga Produk", anchor="w").grid(row=2, column=0, sticky="w")
+        price = tk.Entry(form, width=30)
+        price.insert(0, product[2])
+        price.grid(row=3, column=0)
+
+        def save():
+            update_product(product[0], name.get(), int(price.get()))
+            sync_all()
+            popup.destroy()
+            update_menu()
+
+        btn = tk.Frame(popup)
+        btn.pack(pady=15)
+
+        tk.Button(
+            btn,
+            text="Simpan",
+            width=12,
+            command=save
+        ).grid(row=0, column=0, padx=10)
+
+        tk.Button(
+            btn,
+            text="Batal",
+            width=12,
+            command=popup.destroy
+        ).grid(row=0, column=1, padx=10)
+
+    # ================= DELETE PRODUCT =================
+    def delete_product_ui():
+        if not listbox.curselection():
+            messagebox.showwarning("Warning", "Pilih produk terlebih dahulu")
+            return
+
+        index = listbox.curselection()[0]
+        product = products[index]
+
+        popup = tk.Toplevel(app)
+        popup.title("Konfirmasi Hapus")
+        popup.geometry("300x150")
+        popup.transient(app)
+        popup.grab_set()
+        center_popup(popup)
+
+        tk.Label(
+            popup,
+            text=f"Apakah anda yakin ingin menghapus produk?\n\n{product[1]}",
+            wraplength=350,
+            justify="center"
+        ).pack(pady=20)
+
+        btn = tk.Frame(popup)
+        btn.pack()
+
+        def confirm():
+            delete_product(product[0])
+            sync_all()
+            popup.destroy()
+            update_menu()
+
+        tk.Button(
+            btn,
+            text="Ya",
+            width=10,
+            command=confirm
+        ).grid(row=0, column=0, padx=10)
+
+        tk.Button(
+            btn,
+            text="Batal",
+            width=10,
+            command=popup.destroy
+        ).grid(row=0, column=1, padx=10)
+
+
+    # ================= BUTTON NAVIGATION =================
+    nav = tk.Frame(app)
+    nav.pack(pady=10)
+
+    tk.Button(nav, text="Add Product", width=15, command=add_product)\
+        .grid(row=0, column=0, padx=5)
+
+    tk.Button(nav, text="Edit Product", width=15, command=edit_product)\
+        .grid(row=0, column=1, padx=5)
+
+    tk.Button(nav, text="Delete Product", width=15, command=delete_product_ui)\
+        .grid(row=0, column=2, padx=5)
+
+    tk.Button(nav, text="Back to Main Menu", width=20, command=main_menu)\
+        .grid(row=0, column=3, padx=5)
+
+
+main_menu()
+app.mainloop()
+
+>>>
+mirror_excel.py
+
+from openpyxl import Workbook, load_workbook
+from openpyxl.styles import Font, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
+from config import EXCEL_PATH
+from pathlib import Path
+import os
+
+
+APP_DIR = Path.home() / "Documents" / "Aplikasi Keuangan"
+APP_DIR.mkdir(exist_ok=True)
+
+FILE = APP_DIR / "pengeluaran.xlsx"
+
+BOLD = Font(bold=True)
+CENTER = Alignment(horizontal="center")
+RIGHT = Alignment(horizontal="right")
+
+THICK_BORDER = Border(
+    left=Side(style="thick"),
+    right=Side(style="thick"),
+    top=Side(style="thick"),
+    bottom=Side(style="thick")
+)
+
+
+# ================= UTIL =================
+def auto_adjust_column_width(ws, start_col, end_col):
+    for col in range(start_col, end_col + 1):
+        max_length = 0
+        col_letter = get_column_letter(col)
+        for cell in ws[col_letter]:
+            if cell.value:
+                max_length = max(max_length, len(str(cell.value)))
+        ws.column_dimensions[col_letter].width = max_length + 4
+
+
+def apply_border(ws, start_row, end_row, start_col, end_col):
+    for r in range(start_row, end_row + 1):
+        for c in range(start_col, end_col + 1):
+            ws.cell(row=r, column=c).border = THICK_BORDER
+
+
+def get_wb_ws():
+    if os.path.exists(FILE):
+        wb = load_workbook(FILE)
+        ws = wb.active
+    else:
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "Pengeluaran"
+    return wb, ws
+
+
+# ================= LAYOUT =================
+def init_layout(ws):
+    # UPDATE DATA
+    ws.merge_cells("B2:D2")
+    ws["B2"] = "UPDATE DATA"
+    ws["B2"].font = BOLD
+    ws["B2"].alignment = CENTER
+
+    ws["B3"], ws["C3"], ws["D3"] = "Kode Produk", "Nama Produk", "Harga"
+    for col in ["B", "C", "D"]:
+        ws[f"{col}3"].font = BOLD
+        ws[f"{col}3"].alignment = CENTER
+
+    apply_border(ws, 2, 3, 2, 4)
+
+    # HISTORY
+    ws.merge_cells("F2:I2")
+    ws["F2"] = "HISTORY"
+    ws["F2"].font = BOLD
+    ws["F2"].alignment = CENTER
+
+    ws["F3"], ws["G3"], ws["H3"], ws["I3"] = "Tanggal", "Kode", "Nama Produk", "Harga"
+    for col in ["F", "G", "H", "I"]:
+        ws[f"{col}3"].font = BOLD
+        ws[f"{col}3"].alignment = CENTER
+
+    apply_border(ws, 2, 3, 6, 9)
+
+
+# ================= UPDATE DATA =================
+def sync_products(products):
+    wb, ws = get_wb_ws()
+    init_layout(ws)
+
+    for r in ws["B4:D1000"]:
+        for c in r:
+            c.value = None
+            c.border = None
+
+    row = 4
+    for code, name, price in products:
+        ws[f"B{row}"] = code
+        ws[f"C{row}"] = name
+        ws[f"D{row}"] = f"Rp {price:,}".replace(",", ".")
+        ws[f"D{row}"].alignment = RIGHT
+
+        apply_border(ws, row, row, 2, 4)
+        row += 1
+
+    auto_adjust_column_width(ws, 2, 4)
+
+    try:
+        wb.save(FILE)
+    except PermissionError:
+        print("Tutup file Excel terlebih dahulu.")
+
+
+# ================= HISTORY =================
+def sync_history(history):
+    wb, ws = get_wb_ws()
+    init_layout(ws)
+
+    for r in ws["F4:I5000"]:
+        for c in r:
+            c.value = None
+            c.border = None
+
+    row = 4
+    current_month = ""
+    total = 0
+    start_table_row = row
+
+    for date, code, name, price in history:
+        month = date[3:]
+
+        if month != current_month:
+            if current_month:
+                ws[f"H{row}"] = "TOTAL"
+                ws[f"I{row}"] = f"Rp {total:,}".replace(",", ".")
+                ws[f"H{row}"].font = BOLD
+                ws[f"I{row}"].font = BOLD
+                ws[f"I{row}"].alignment = RIGHT
+
+                apply_border(ws, start_table_row, row, 6, 9)
+                row += 3
+
+            current_month = month
+            total = 0
+            start_table_row = row
+
+        ws[f"F{row}"] = date
+        ws[f"G{row}"] = code
+        ws[f"H{row}"] = name
+        ws[f"I{row}"] = f"Rp {price:,}".replace(",", ".")
+        ws[f"I{row}"].alignment = RIGHT
+
+        row += 1
+        total += price
+
+    if current_month:
+        ws[f"H{row}"] = "TOTAL"
+        ws[f"I{row}"] = f"Rp {total:,}".replace(",", ".")
+        ws[f"H{row}"].font = BOLD
+        ws[f"I{row}"].font = BOLD
+        ws[f"I{row}"].alignment = RIGHT
+        apply_border(ws, start_table_row, row, 6, 9)
+
+    auto_adjust_column_width(ws, 6, 9)
+
+    try:
+        wb.save(FILE)
+    except PermissionError:
+        print("Tutup file Excel terlebih dahulu.")
+
+
+>>>
+scanner.py
+
+import os
+import sys
+import database
+
+# Fungsi untuk mendapatkan path folder sementara PyInstaller
+def resource_path(relative_path):
+    if hasattr(sys, '_MEIPASS'):
+        return os.path.join(sys._MEIPASS, relative_path)
+    return os.path.join(os.path.abspath("."), relative_path)
+
+# Tambahkan folder 'dll' (tempat DLL diekstrak) ke dalam PATH Windows
+dll_directory = resource_path('dll')
+os.environ['PATH'] = dll_directory + os.pathsep + os.environ['PATH']
+
+# Jika menggunakan Python 3.8+, kita harus menggunakan os.add_dll_directory
+if hasattr(os, 'add_dll_directory'):
+    if os.path.exists(dll_directory):
+        os.add_dll_directory(dll_directory)
+
+import cv2
+from pyzbar.pyzbar import decode
+import database # Pastikan nama file database.py benar
+
+def scan_barcode():
+    # 1. Ambil index kamera terakhir dari database saat fungsi dipanggil
+    camera_index = database.get_last_camera()
+    
+    cap = cv2.VideoCapture(camera_index)
+    barcode_data = None
+
+    while True:
+        ret, frame = cap.read()
+        
+        # Validasi: Jika kamera tidak terbuka (misal kamera USB dilepas)
+        if not ret:
+            print(f"Kamera {camera_index + 1} tidak tersedia. Mencoba kamera default...")
+            if camera_index != 0:
+                camera_index = 0
+                cap.release()
+                cap = cv2.VideoCapture(camera_index)
+                continue
+            else:
+                break
+
+        # --- Overlay Teks Petunjuk ---
+        instructions = "Tombol 1,2,3 : Ganti Kamera | Q : Keluar"
+        text_info = f"Kamera Aktif: {camera_index + 1}"
+        
+        # Background hitam transparan untuk teks agar mudah dibaca (opsional)
+        # 1. Buat overlay (copy dari frame asli)
+        overlay = frame.copy()
+
+        # 2. Gambar kotak melengkung (rounded rectangle) di overlay
+        # Kita menggunakan garis tebal untuk sudut, lalu mengisi bagian dalamnya
+        top_left = (5, 5)
+        bottom_right = (635, 35)
+        radius = 10
+        color = (0, 0, 0) # Hitam
+
+        # Fungsi menggambar rounded rect manual dengan OpenCV
+        def draw_rounded_rect(img, tl, br, r, color, thickness):
+            x1, y1 = tl
+            x2, y2 = br
+            # Mengisi 4 lingkaran di pojok
+            cv2.circle(img, (x1 + r, y1 + r), r, color, thickness)
+            cv2.circle(img, (x2 - r, y1 + r), r, color, thickness)
+            cv2.circle(img, (x1 + r, y2 - r), r, color, thickness)
+            cv2.circle(img, (x2 - r, y2 - r), r, color, thickness)
+            # Mengisi 2 kotak tengah (horizontal dan vertikal)
+            cv2.rectangle(img, (x1 + r, y1), (x2 - r, y2), color, thickness)
+            cv2.rectangle(img, (x1, y1 + r), (x2, y2 - r), color, thickness)
+
+        # Gambar kotak hitam penuh di layer overlay
+        draw_rounded_rect(overlay, top_left, bottom_right, radius, color, -1)
+
+        # 3. Alpha Blending (Transparansi)
+        # alpha = tingkat transparansi (0.75 berarti kotak 25% transparan, 75% terlihat)
+        alpha = 0.75  
+        frame = cv2.addWeighted(overlay, 1 - alpha, frame, alpha, 0)
+
+        # 4. Baru kemudian tampilkan teks di atas kotak transparan tersebut
+        # Menampilkan Teks
+        cv2.putText(frame, instructions, (15, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        cv2.putText(frame, text_info, (500, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (200, 255, 150), 1)
+
+        # Proses Scan Barcode
+        for barcode in decode(frame):
+            barcode_data = barcode.data.decode("utf-8")
+            cap.release()
+            cv2.destroyAllWindows()
+            return barcode_data
+
+        cv2.imshow("Scan Barcode", frame)
+        
+        # Logika Keyboard
+        key = cv2.waitKey(1) & 0xFF
+        if key == ord('q'):
+            break
+        elif key in [ord('1'), ord('2'), ord('3')]:
+            new_index = int(chr(key)) - 1
+            if new_index != camera_index:
+                # Update variable, tutup kamera lama, buka yang baru
+                camera_index = new_index
+                cap.release()
+                cap = cv2.VideoCapture(camera_index)
+                
+                # 2. SIMPAN ke database setiap kali user menekan tombol ganti
+                database.update_last_camera(camera_index)
+                print(f"Pengaturan kamera disimpan: Index {camera_index}")
+
+    cap.release()
+    cv2.destroyAllWindows()
+    return None
+
